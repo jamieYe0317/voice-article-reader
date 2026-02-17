@@ -2,8 +2,13 @@
 Voice Article Reader — Phase 1 MVP
 Floating always-on-top widget that captures highlighted text via
 simulated Ctrl+C and reads it aloud with pyttsx3.
+
+Windows-only: uses ctypes to track and restore the previously
+active window so Ctrl+C reaches the right application.
 """
 
+import ctypes
+import re
 import threading
 import time
 
@@ -12,20 +17,39 @@ import keyboard
 import pyperclip
 import pyttsx3
 
+user32 = ctypes.windll.user32
+
+
+# ── Window focus helpers (Windows) ──────────────────────────────
+
+def get_foreground_window() -> int:
+    """Return the HWND of the current foreground window."""
+    return user32.GetForegroundWindow()
+
+
+def set_foreground_window(hwnd: int) -> None:
+    """Bring *hwnd* to the foreground."""
+    user32.SetForegroundWindow(hwnd)
+
 
 # ── Text capture ────────────────────────────────────────────────
 
-def get_active_text() -> str:
-    """Simulate Ctrl+C on whatever text the user has highlighted,
-    then return the clipboard contents."""
-    old_clipboard = pyperclip.paste()          # save current clipboard
-    pyperclip.copy("")                         # clear it
-    time.sleep(0.05)
-    keyboard.send("ctrl+c")                    # copy selection
-    time.sleep(0.15)                           # wait for OS to update clipboard
+def get_active_text(target_hwnd: int) -> str:
+    """Switch focus to *target_hwnd*, simulate Ctrl+C, and return
+    whatever lands on the clipboard."""
+    old_clipboard = pyperclip.paste()
+    pyperclip.copy("")
+
+    # Give focus back to the app that had the selection
+    set_foreground_window(target_hwnd)
+    time.sleep(0.15)
+
+    keyboard.send("ctrl+c")
+    time.sleep(0.20)
+
     text = pyperclip.paste()
-    if not text:                               # nothing was selected
-        pyperclip.copy(old_clipboard)          # restore old clipboard
+    if not text:
+        pyperclip.copy(old_clipboard)
     return text
 
 
@@ -33,12 +57,11 @@ def get_active_text() -> str:
 
 class TTSEngine:
     def __init__(self):
-        self._lock = threading.Lock()
         self._stop_flag = threading.Event()
         self._thread: threading.Thread | None = None
 
     def speak(self, text: str) -> None:
-        self.stop()                            # cancel any ongoing speech
+        self.stop()
         self._stop_flag.clear()
         self._thread = threading.Thread(target=self._run, args=(text,), daemon=True)
         self._thread.start()
@@ -50,10 +73,9 @@ class TTSEngine:
 
     def _run(self, text: str) -> None:
         engine = pyttsx3.init()
-        engine.setProperty("rate", 180)        # words per minute
+        engine.setProperty("rate", 180)
 
-        # Speak sentence-by-sentence so we can honour stop requests.
-        sentences = _split_sentences(text)
+        sentences = [p for p in re.split(r'(?<=[.!?])\s+', text.strip()) if p]
         for sentence in sentences:
             if self._stop_flag.is_set():
                 break
@@ -67,13 +89,6 @@ class TTSEngine:
         return self._thread is not None and self._thread.is_alive()
 
 
-def _split_sentences(text: str) -> list[str]:
-    """Rough sentence splitter so we can interrupt between sentences."""
-    import re
-    parts = re.split(r'(?<=[.!?])\s+', text.strip())
-    return [p for p in parts if p]
-
-
 # ── GUI ──────────────────────────────────────────────────────────
 
 class FloatingReader(ctk.CTk):
@@ -83,15 +98,18 @@ class FloatingReader(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        # ── window chrome ───────────────────────────────────────
         self.title("Voice Reader")
         self.geometry(f"{self.WIDTH}x{self.HEIGHT}")
         self.resizable(False, False)
         self.attributes("-topmost", True)
-        self.overrideredirect(True)             # borderless window
+        self.overrideredirect(True)
 
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
+
+        # ── track the last non-self foreground window ───────────
+        self._last_active_hwnd: int = 0
+        self._my_hwnd: int = 0
 
         # ── dragging state ──────────────────────────────────────
         self._drag_x = 0
@@ -99,49 +117,58 @@ class FloatingReader(ctk.CTk):
         self.bind("<ButtonPress-1>", self._start_drag)
         self.bind("<B1-Motion>", self._on_drag)
 
-        # ── layout ──────────────────────────────────────────────
         self._build_ui()
-
-        # ── TTS engine ──────────────────────────────────────────
         self.tts = TTSEngine()
+
+        # Once the window is drawn, grab our own HWND and start polling
+        self.after(200, self._init_hwnd_tracking)
+
+    # ── HWND polling ────────────────────────────────────────────
+
+    def _init_hwnd_tracking(self) -> None:
+        self._my_hwnd = get_foreground_window()
+        self._poll_foreground()
+
+    def _poll_foreground(self) -> None:
+        """Every 250 ms, check which window is in the foreground.
+        If it isn't *us*, remember it — that's where the user's
+        selected text lives."""
+        hwnd = get_foreground_window()
+        if hwnd and hwnd != self._my_hwnd:
+            self._last_active_hwnd = hwnd
+        self.after(250, self._poll_foreground)
 
     # ── UI construction ─────────────────────────────────────────
 
     def _build_ui(self) -> None:
-        # Title bar area
         title_frame = ctk.CTkFrame(self, fg_color="transparent")
         title_frame.pack(fill="x", padx=8, pady=(6, 0))
 
-        title_label = ctk.CTkLabel(
-            title_frame, text="Voice Reader", font=ctk.CTkFont(size=13, weight="bold"),
-        )
-        title_label.pack(side="left")
+        ctk.CTkLabel(
+            title_frame, text="Voice Reader",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(side="left")
 
-        close_btn = ctk.CTkButton(
-            title_frame, text="✕", width=28, height=28,
+        ctk.CTkButton(
+            title_frame, text="X", width=28, height=28,
             fg_color="transparent", hover_color="#c0392b",
             command=self._on_close,
-        )
-        close_btn.pack(side="right")
+        ).pack(side="right")
 
-        # Button area
         btn_frame = ctk.CTkFrame(self, fg_color="transparent")
         btn_frame.pack(expand=True, fill="both", padx=8, pady=8)
 
-        self.read_btn = ctk.CTkButton(
-            btn_frame, text="▶  Read", width=110, height=36,
+        ctk.CTkButton(
+            btn_frame, text="Read", width=110, height=36,
             command=self._on_read,
-        )
-        self.read_btn.pack(side="left", expand=True, padx=(0, 4))
+        ).pack(side="left", expand=True, padx=(0, 4))
 
-        self.stop_btn = ctk.CTkButton(
-            btn_frame, text="■  Stop", width=110, height=36,
+        ctk.CTkButton(
+            btn_frame, text="Stop", width=110, height=36,
             fg_color="#c0392b", hover_color="#e74c3c",
             command=self._on_stop,
-        )
-        self.stop_btn.pack(side="right", expand=True, padx=(4, 0))
+        ).pack(side="right", expand=True, padx=(4, 0))
 
-        # Status label
         self.status_label = ctk.CTkLabel(
             self, text="Highlight text, then press Read",
             font=ctk.CTkFont(size=11), text_color="gray",
@@ -162,18 +189,23 @@ class FloatingReader(ctk.CTk):
     # ── button callbacks ────────────────────────────────────────
 
     def _on_read(self) -> None:
-        self.status_label.configure(text="Capturing text…")
+        if not self._last_active_hwnd:
+            self.status_label.configure(text="No target window found!")
+            return
+
+        self.status_label.configure(text="Capturing text...")
         self.update()
 
-        text = get_active_text()
-        if not text.strip():
+        text = get_active_text(self._last_active_hwnd)
+
+        if not text or not text.strip():
             self.status_label.configure(text="No text selected!")
             return
 
-        print(f"\n── Captured text ({len(text)} chars) ──")
-        print(text[:500], "…" if len(text) > 500 else "")
+        print(f"\n-- Captured text ({len(text)} chars) --")
+        print(text[:500])
 
-        self.status_label.configure(text="Reading…")
+        self.status_label.configure(text="Reading...")
         self.tts.speak(text)
 
     def _on_stop(self) -> None:
