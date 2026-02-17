@@ -3,11 +3,13 @@ Voice Article Reader — Phase 1 MVP
 Floating always-on-top widget that captures highlighted text via
 simulated Ctrl+C and reads it aloud with pyttsx3.
 
-Windows-only: uses ctypes to track and restore the previously
-active window so Ctrl+C reaches the right application.
+Works with ANY application on Windows — the widget never steals
+keyboard focus, so Ctrl+C always reaches the app with selected text.
+Also supports a global hotkey (Ctrl+Shift+R) for hands-free use.
 """
 
 import ctypes
+import ctypes.wintypes as wintypes
 import re
 import threading
 import time
@@ -17,36 +19,42 @@ import keyboard
 import pyperclip
 import pyttsx3
 
+# ── Win32 constants & setup ─────────────────────────────────────
+
 user32 = ctypes.windll.user32
 
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
+WS_EX_APPWINDOW = 0x00040000
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_TOPMOST = 0x00000008
 
-# ── Window focus helpers (Windows) ──────────────────────────────
+user32.GetWindowLongW.restype = ctypes.c_long
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetWindowLongW.restype = ctypes.c_long
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
 
-def get_foreground_window() -> int:
-    """Return the HWND of the current foreground window."""
-    return user32.GetForegroundWindow()
 
-
-def set_foreground_window(hwnd: int) -> None:
-    """Bring *hwnd* to the foreground."""
-    user32.SetForegroundWindow(hwnd)
+def _make_click_through(tk_widget) -> None:
+    """Apply WS_EX_NOACTIVATE so clicking the widget won't steal
+    focus from whatever app the user selected text in."""
+    frame_hwnd = tk_widget.winfo_id()
+    top_hwnd = user32.GetParent(frame_hwnd) or frame_hwnd
+    style = user32.GetWindowLongW(top_hwnd, GWL_EXSTYLE)
+    new_style = (style | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+    user32.SetWindowLongW(top_hwnd, GWL_EXSTYLE, new_style)
 
 
 # ── Text capture ────────────────────────────────────────────────
 
-def get_active_text(target_hwnd: int) -> str:
-    """Switch focus to *target_hwnd*, simulate Ctrl+C, and return
+def get_active_text() -> str:
+    """Simulate Ctrl+C on the currently focused window and return
     whatever lands on the clipboard."""
     old_clipboard = pyperclip.paste()
     pyperclip.copy("")
-
-    # Give focus back to the app that had the selection
-    set_foreground_window(target_hwnd)
-    time.sleep(0.15)
-
+    time.sleep(0.05)
     keyboard.send("ctrl+c")
-    time.sleep(0.20)
-
+    time.sleep(0.25)
     text = pyperclip.paste()
     if not text:
         pyperclip.copy(old_clipboard)
@@ -93,7 +101,7 @@ class TTSEngine:
 
 class FloatingReader(ctk.CTk):
     WIDTH = 280
-    HEIGHT = 120
+    HEIGHT = 140
 
     def __init__(self):
         super().__init__()
@@ -107,10 +115,6 @@ class FloatingReader(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        # ── track the last non-self foreground window ───────────
-        self._last_active_hwnd: int = 0
-        self._my_hwnd: int = 0
-
         # ── dragging state ──────────────────────────────────────
         self._drag_x = 0
         self._drag_y = 0
@@ -120,23 +124,15 @@ class FloatingReader(ctk.CTk):
         self._build_ui()
         self.tts = TTSEngine()
 
-        # Once the window is drawn, grab our own HWND and start polling
-        self.after(200, self._init_hwnd_tracking)
+        # Apply WS_EX_NOACTIVATE after the window is mapped
+        self.after(200, self._apply_no_activate)
 
-    # ── HWND polling ────────────────────────────────────────────
+        # Register global hotkey: Ctrl+Shift+R
+        keyboard.add_hotkey("ctrl+shift+r", self._hotkey_read, suppress=True)
 
-    def _init_hwnd_tracking(self) -> None:
-        self._my_hwnd = get_foreground_window()
-        self._poll_foreground()
-
-    def _poll_foreground(self) -> None:
-        """Every 250 ms, check which window is in the foreground.
-        If it isn't *us*, remember it — that's where the user's
-        selected text lives."""
-        hwnd = get_foreground_window()
-        if hwnd and hwnd != self._my_hwnd:
-            self._last_active_hwnd = hwnd
-        self.after(250, self._poll_foreground)
+    def _apply_no_activate(self) -> None:
+        """Make this window not steal focus when clicked."""
+        _make_click_through(self)
 
     # ── UI construction ─────────────────────────────────────────
 
@@ -173,7 +169,13 @@ class FloatingReader(ctk.CTk):
             self, text="Highlight text, then press Read",
             font=ctk.CTkFont(size=11), text_color="gray",
         )
-        self.status_label.pack(pady=(0, 6))
+        self.status_label.pack(pady=(0, 2))
+
+        hotkey_label = ctk.CTkLabel(
+            self, text="Hotkey: Ctrl+Shift+R",
+            font=ctk.CTkFont(size=10), text_color="#666666",
+        )
+        hotkey_label.pack(pady=(0, 6))
 
     # ── drag handling ───────────────────────────────────────────
 
@@ -186,33 +188,39 @@ class FloatingReader(ctk.CTk):
         y = self.winfo_y() + event.y - self._drag_y
         self.geometry(f"+{x}+{y}")
 
-    # ── button callbacks ────────────────────────────────────────
+    # ── core read logic ─────────────────────────────────────────
 
-    def _on_read(self) -> None:
-        if not self._last_active_hwnd:
-            self.status_label.configure(text="No target window found!")
-            return
-
+    def _do_read(self) -> None:
+        """Capture highlighted text and start TTS."""
         self.status_label.configure(text="Capturing text...")
         self.update()
 
-        text = get_active_text(self._last_active_hwnd)
+        text = get_active_text()
 
         if not text or not text.strip():
             self.status_label.configure(text="No text selected!")
             return
 
-        print(f"\n-- Captured text ({len(text)} chars) --")
-        print(text[:500])
-
-        self.status_label.configure(text="Reading...")
+        word_count = len(text.split())
+        self.status_label.configure(text=f"Reading ({word_count} words)...")
         self.tts.speak(text)
+
+    # ── button / hotkey callbacks ───────────────────────────────
+
+    def _on_read(self) -> None:
+        self._do_read()
+
+    def _hotkey_read(self) -> None:
+        """Called from the keyboard hotkey thread — schedule on the
+        main tkinter thread."""
+        self.after(0, self._do_read)
 
     def _on_stop(self) -> None:
         self.tts.stop()
         self.status_label.configure(text="Stopped.")
 
     def _on_close(self) -> None:
+        keyboard.remove_hotkey("ctrl+shift+r")
         self.tts.stop()
         self.destroy()
 
