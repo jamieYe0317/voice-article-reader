@@ -17,7 +17,7 @@ class TTSEngine:
     def __init__(self, on_done=None):
         self._stop_flag = threading.Event()
         self._thread: threading.Thread | None = None
-        self._on_done = on_done          # callback when speech finishes
+        self._on_done = on_done
 
     def speak(self, text: str) -> None:
         self.stop()
@@ -87,7 +87,7 @@ class FloatingReader(ctk.CTk):
             font=ctk.CTkFont(size=14, weight="bold"),
         ).pack(side="left")
 
-        # Text area
+        # Text area for pasting content
         self.textbox = ctk.CTkTextbox(self, wrap="word", font=ctk.CTkFont(size=13))
         self.textbox.pack(fill="both", expand=True, padx=10, pady=8)
         self.textbox.insert("1.0", "Paste your text here, then press Read.")
