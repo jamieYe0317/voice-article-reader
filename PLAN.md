@@ -1,85 +1,164 @@
-# Voice Article Reader - Upgrade Plan
+# ReadOrb — Phase 1 Plan
 
-## Current State
-- Single-file Python desktop app (`main.py`, 158 lines)
-- customtkinter GUI with pyttsx3 offline TTS
-- Manual paste-only text input
-- Floating always-on-top widget (420x350)
-
----
-
-## Proposed Enhancements
-
-### 1. URL Article Extraction
-**What:** Add a URL input field. Paste a URL, click "Fetch", and the app extracts the article text automatically.
-- Uses `newspaper3k` or `trafilatura` to extract clean article text from web pages
-- Strips ads, navbars, footers — keeps only the main content
-- Shows article title and word count before reading
-
-**New dependency:** `trafilatura` (lightweight, accurate article extraction)
+## Mission
+A reading companion for people who struggle with reading — ADHD, dyslexia,
+vision impairment, or anyone who wants to *listen* instead. Not a tool.
+A presence. Something alive on your screen that's ready to read for you.
 
 ---
 
-### 2. PDF Text Extraction
-**What:** Add a "Open File" button that opens a file picker. Supports PDF files.
-- Uses `PyMuPDF (fitz)` to extract text from PDF pages
-- Handles multi-page PDFs, preserving reading order
-- Displays extracted text in the text area for review/editing before reading
+## Brand Differentiator: The Breathing Orb
 
-**New dependency:** `PyMuPDF`
+Every other TTS app looks like a media player or a settings panel.
+ReadOrb is a **living, floating companion** — a soft glowing orb that
+breathes on your screen, waiting patiently. No menus. No tabs. No
+cognitive load. It's just *there*, and when you need it, it reads.
 
----
-
-### 3. File Support Beyond PDF
-**What:** Extend the file picker to also support:
-- `.txt` — plain text files
-- `.docx` — Word documents (using `python-docx`)
-- `.epub` — eBooks (using `ebooklib` + `BeautifulSoup`)
-
-**New dependencies:** `python-docx`, `ebooklib`, `beautifulsoup4`
+**Why this matters for the audience:**
+- ADHD: Minimal UI = minimal distraction. One gesture to start.
+- Vision: Large, glowing target. Hard to lose on screen.
+- Anxiety around reading: The breathing is calming. It says "no rush."
+- Non-stigmatizing: It looks *cool*, not clinical.
 
 ---
 
-### 4. Tabbed/Mode UI Redesign
-**What:** Replace the single text area with a mode selector or tabs:
-- **Paste** mode — current behavior (paste text manually)
-- **URL** mode — enter a URL to fetch article
-- **File** mode — open a local file (PDF, DOCX, TXT, EPUB)
+## UX Flow
 
-Each mode has its own input area, but all feed into the same text display + TTS engine.
+### State 1: The Orb (Resting)
+```
+    ╭───────╮
+    │       │   ← Soft glowing circle, ~64px
+    │  ◉    │   ← Gentle breathing animation (color pulse, 3s cycle)
+    │       │   ← Always-on-top, draggable anywhere on screen
+    ╰───────╯
+```
+- Frameless, floating, always visible
+- Draggable — hold and move anywhere
+- Breathing animation: gentle color oscillation (soft teal ↔ muted teal)
+- **Calm palette**: muted teal (#4ECDC4) — associated with focus & clarity
+
+### State 2: Text Captured (Clipboard Aware)
+```
+    ╭───────╮
+    │       │   ← Orb brightens / ripple effect
+    │  ◉ ✦  │   ← Small sparkle or dot appears: "I see your text"
+    │       │   ← Click to expand and read
+    ╰───────╯
+```
+- App monitors clipboard in the background (every ~750ms)
+- When user selects + copies text (Ctrl+C) anywhere, the orb **reacts**
+- Subtle glow change signals: "I noticed, click me to read"
+- Zero friction: select text → copy → click orb → listening
+
+### State 3: Expanded Reader
+```
+    ╭──────────────────────────────────╮
+    │  ◉ ReadOrb              ── ×    │  ← Orb icon + title + collapse/close
+    │─────────────────────────────────│
+    │                                  │
+    │  "The quick brown fox jumped     │  ← Captured text displayed
+    │   over the lazy dog. She had     │  ← Current sentence highlighted
+    │   been running for hours..."     │     during reading
+    │                                  │
+    │─────────────────────────────────│
+    │   ▶ Read    ■ Stop     ⏐▒▒░░│  ← Play/Stop + speed slider
+    │─────────────────────────────────│
+    │   📄 Open PDF                    │  ← File picker for PDFs
+    ╰──────────────────────────────────╯
+```
+- Smooth expand from orb → rounded panel (~400x350)
+- Shows clipboard text (editable — user can tweak before reading)
+- During reading: current sentence subtly highlighted
+- Controls: Read, Stop, Speed slider
+- PDF button opens file picker → extracts text → fills the panel
+- Collapse button shrinks back to the orb
+
+### State 4: Reading Active
+```
+    ╭───────╮
+    │       │   ← Orb pulses in rhythm with speech
+    │  ◉ ~  │   ← Animated "sound wave" or rhythmic breathing
+    │       │   ← Click to expand and see progress / stop
+    ╰───────╯
+```
+- If user collapses during reading, the orb stays alive
+- Breathing shifts to a "speaking" rhythm (faster, wave-like)
+- Click to expand and see text / stop / adjust speed
+- Click orb again (or Stop) to halt
 
 ---
 
-### 5. Reading Controls & Progress
-**What:** Add richer playback controls:
-- **Pause / Resume** — pause mid-sentence and continue
-- **Speed slider** — adjust reading speed (100–300 WPM)
-- **Progress indicator** — show which sentence / percentage is being read
-- **Skip forward / back** — jump to next or previous sentence
+## Interaction Model
+
+| User Action | App Response |
+|---|---|
+| Selects + copies text anywhere | Orb glows brighter ("I see it") |
+| Clicks the orb (with clipboard text) | Expands → shows text → auto-starts reading |
+| Clicks the orb (no new text) | Expands → shows last text or empty state |
+| Clicks "Open PDF" | File picker → extracts text → fills panel |
+| Drags the orb | Moves smoothly across screen |
+| Clicks Stop | Speech stops, orb returns to calm breathing |
+| Clicks collapse (─) | Panel shrinks back to orb |
 
 ---
 
-### 6. Reading History / Bookmarks
-**What:** Save previously read articles for quick re-access.
-- Simple JSON-based local storage
-- List of recent articles with title, source, date
-- Resume reading from where you left off
+## Technical Implementation
+
+### Architecture
+```
+main.py                  ← Entry point
+├── orb.py               ← Floating orb: breathing animation, drag, expand/collapse
+├── reader_panel.py      ← Expanded UI: text display, controls, PDF button
+├── tts_engine.py        ← TTS engine (extracted from current main.py)
+├── clipboard_monitor.py ← Clipboard polling + change detection
+├── pdf_reader.py        ← PDF text extraction (PyMuPDF)
+└── theme.py             ← Color palette, fonts, animation constants
+```
+
+### Key Technical Decisions
+
+| Component | Approach |
+|---|---|
+| Frameless orb | `overrideredirect(True)` + Canvas circle |
+| Breathing animation | `after()` loop, sinusoidal color interpolation, ~3s cycle |
+| Drag | Bind `<Button-1>` + `<B1-Motion>` on canvas |
+| Expand/collapse | Animate `geometry()` transition from 64x64 → 400x350 |
+| Clipboard monitoring | `self.clipboard_get()` polled every 750ms, diff check |
+| PDF extraction | `PyMuPDF (fitz)` — fast, handles most PDFs |
+| Sentence highlighting | Tag-based highlighting in CTkTextbox during TTS |
+| Speaking animation | Faster breathing cycle + color shift while TTS active |
+
+### New Dependencies
+```
+PyMuPDF          # PDF text extraction
+```
+
+### Color Palette (Accessibility-First)
+```
+Orb resting:     #4ECDC4 → #3BA99E  (soft teal, breathing range)
+Orb noticed:     #7EDFD8            (brighter teal, "I see your text")
+Orb speaking:    #F4A261 → #E08B4A  (warm amber, "I'm reading for you")
+Panel background: #1A1A2E           (deep navy, easy on eyes)
+Text:             #E8E8E8           (soft white, not harsh)
+Highlight:        #F4A261 at 30%    (warm glow on current sentence)
+```
 
 ---
 
-## Suggested Implementation Order
-
-| Phase | Items | Complexity |
-|-------|-------|------------|
-| **Phase 1** | #4 (Tabbed UI) + #1 (URL fetch) + #2 (PDF) | Medium |
-| **Phase 2** | #3 (DOCX, TXT, EPUB support) | Low-Medium |
-| **Phase 3** | #5 (Pause/Resume, Speed, Progress) | Medium |
-| **Phase 4** | #6 (History/Bookmarks) | Low |
+## What This Is NOT
+- Not a browser extension (it's system-wide)
+- Not a traditional TTS app with menus and settings
+- Not overwhelming — the default state is a single, silent, breathing circle
 
 ---
 
-## Questions for You
-- Which of these features do you want? All of them, or a subset?
-- Any priority order you'd prefer?
-- Should the window size grow, or stay compact?
-- Any other content sources you have in mind (e.g., clipboard monitoring, RSS feeds)?
+## Build Order
+
+1. **Extract TTS engine** into `tts_engine.py` (from existing code)
+2. **Build the breathing orb** — frameless window, canvas circle, animation loop, drag
+3. **Add clipboard monitoring** — detect copied text, orb reacts
+4. **Build the expanded panel** — text display, Read/Stop, speed slider
+5. **Wire expand/collapse** — orb ↔ panel transitions
+6. **Add PDF support** — file picker + PyMuPDF extraction
+7. **Add sentence highlighting** — track current sentence during reading
+8. **Polish** — animation timing, colors, edge cases
